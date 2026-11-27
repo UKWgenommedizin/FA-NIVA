@@ -1,6 +1,6 @@
 process PACBIO_BAM_SUMMARY {
     tag "$meta.id"
-    label 'process_low'
+    label 'process_high'
 
     container 'ghcr.io/dhslab/docker-baseimage:241109'
 
