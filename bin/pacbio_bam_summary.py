@@ -39,10 +39,20 @@ def read_qv(tags, qualities):
             return 60.0
     except (KeyError, ValueError):
         pass
-    return statistics.mean(qualities) if qualities else None
+    if qualities == "*":
+        return None
+    return sum(ord(char) - 33 for char in qualities) / len(qualities)
 
 
-rows = []
+lengths = []
+qvs = []
+lt_q20_lengths = []
+lt_q20_qvs = []
+ge_q30_lengths = []
+ge_q30_qvs = []
+passes = []
+zmws = set()
+q30_bases = 0
 for line in sys.stdin:
     fields = line.rstrip("\n").split("\t")
     if len(fields) < 11:
@@ -56,22 +66,33 @@ for line in sys.stdin:
     seq = fields[9]
     if seq == "*":
         continue
-    qualities = [ord(char) - 33 for char in fields[10]] if fields[10] != "*" else []
     tags = read_tags(fields)
-    qv = read_qv(tags, qualities)
+    qv = read_qv(tags, fields[10])
+    if fields[10] != "*":
+        q30_bases += sum(ord(char) - 33 >= 30 for char in fields[10])
     try:
-        passes = float(tags["np"])
+        read_passes = float(tags["np"])
     except (KeyError, ValueError):
-        passes = None
+        read_passes = None
     # PacBio QNAMEs have movie/zmw/start_end form. Count each represented ZMW once.
     name_parts = fields[0].split("/")
     zmw = "/".join(name_parts[:2]) if len(name_parts) >= 3 else fields[0]
-    rows.append((len(seq), qv, passes, zmw, qualities))
+    read_length = len(seq)
+    lengths.append(read_length)
+    if qv is not None:
+        qvs.append(qv)
+        if qv < 20:
+            lt_q20_lengths.append(read_length)
+            lt_q20_qvs.append(qv)
+        if qv >= 30:
+            ge_q30_lengths.append(read_length)
+            ge_q30_qvs.append(qv)
+    if read_passes is not None:
+        passes.append(read_passes)
+    zmws.add(zmw)
 
 
-def metrics(selected):
-    lengths = [row[0] for row in selected]
-    qvs = [row[1] for row in selected if row[1] is not None]
+def metrics(lengths, qvs):
     bases = sum(lengths)
     sorted_lengths = sorted(lengths, reverse=True)
     n50 = "NA"
@@ -82,7 +103,7 @@ def metrics(selected):
             n50 = length
             break
     return {
-        "reads": len(selected),
+        "reads": len(lengths),
         "yield": bases,
         "mean_length": fmt(mean(lengths)),
         "median_length": fmt(median(lengths)),
@@ -92,13 +113,10 @@ def metrics(selected):
     }
 
 
-all_metrics = metrics(rows)
-lt_q20 = [row for row in rows if row[1] is not None and row[1] < 20]
-ge_q30 = [row for row in rows if row[1] is not None and row[1] >= 30]
-passes = [row[2] for row in rows if row[2] is not None]
-q30_bases = sum(sum(1 for q in row[4] if q >= 30) for row in rows)
-
-passing_zmws = len(set(row[3] for row in rows))
+all_metrics = metrics(lengths, qvs)
+lt_q20 = metrics(lt_q20_lengths, lt_q20_qvs)
+ge_q30 = metrics(ge_q30_lengths, ge_q30_qvs)
+passing_zmws = len(zmws)
 report_rows = [
     ("HiFi Reads", all_metrics["reads"], "Primary BAM records"),
     ("HiFi Yield (bp)", all_metrics["yield"], ""),
@@ -110,8 +128,7 @@ report_rows = [
     ("HiFi Number of Passes (mean)", fmt(mean(passes)), "From np tag; NA if absent"),
     ("ZMWs pass filters", passing_zmws, "Unique ZMWs represented in the HiFi BAM"),
 ]
-for title, subset in (("<Q20", lt_q20), (">=Q30", ge_q30)):
-    data = metrics(subset)
+for title, data in (("<Q20", lt_q20), (">=Q30", ge_q30)):
     report_rows.extend([
         (f"{title} Reads", data["reads"], "Based on per-read rq-derived QV"),
         (f"{title} Yield (bp)", data["yield"], ""),
